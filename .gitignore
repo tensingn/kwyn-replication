@@ -2,3 +2,5 @@ venv/
 .env
 wandb/
 *.bib
+**/toy.py
+**/__pycache__/

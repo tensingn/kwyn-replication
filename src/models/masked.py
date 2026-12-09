@@ -61,11 +61,16 @@ def mask_hook(model, output):
     """
     return model.mask_module(output)
 
-def make_masked_model(model: nn.Module, 
-                    layers: tp.Dict[str, tp.Dict[str, int]],
+def make_masked_model(model_name: str, 
+                    layer_indices: tp.List[int],
                     mask_module: nn.Module = MaskModule
                     ) -> nn.Module:
-    for n in len(layers):
+
+    model = get_model(model_name)
+
+    for n in layer_indices:
         num_features = model.network[n].num_features
         model.network[n].mask_module = MaskModule(num_features=num_features, feature_dim=1)
         model.network[n].register_forward_hook(mask_hook)
+
+    return model
