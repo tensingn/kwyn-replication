@@ -1,0 +1,9 @@
+models:
+  - name: clap
+    embedding_dim: 1024
+  
+  - name: musicfm
+    embedding_dim: 1024
+
+  - name: wav2vec
+    embedding_dim: 768
