@@ -25,7 +25,8 @@ def load_yml_config(models_path: str, datasets_path: str):
     for c in data["datasets"]:
         d = DatasetConfig(
                 name=c["name"],
-                num_classes=c["num_classes"])
+                num_classes=c["num_classes"],
+                sampling_rate=c["sampling_rate"])
         datasets.append(d)
 
     config = Config(models=models, datasets=datasets)
@@ -48,6 +49,7 @@ class ModelConfig:
 class DatasetConfig:
     name: str
     num_classes: int
+    sampling_rate: int
 
 @dataclass
 class Config:

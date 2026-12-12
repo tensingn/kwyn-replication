@@ -3,7 +3,7 @@ import json
 from torch import nn
 from msclap import CLAP
 
-from src.models.masked import MaskModule
+from src.ops.device import use_cuda
 
 CLAP2022 = "clap"
 VALID_MODEL_NAMES = [
@@ -43,6 +43,7 @@ class KWYNModel(nn.Module):
             classification_hidden: int = 1024):
         super().__init__()
         self.foundation_model = get_model(foundation_model_name)
+        self.foundation_model_name = foundation_model_name
         self.head = build_head(
                         head_type=head_type,
                         input_classes=input_classes,
@@ -57,11 +58,13 @@ class KWYNModel(nn.Module):
 class ClapModel(nn.Module):
     def __init__(self):
         super().__init__()
-        self.clap = CLAP(version='2022')
+        self.clap = CLAP(version='2022', use_cuda=use_cuda)
         self.clap_module = self.clap.clap
 
     def forward(self, x):
-        return self.clap.get_audio_embeddings(x)
+        # preprocessed_audio = self.clap.preprocess_audio(x, resample=True).to(device)
+        # return self.clap._get_audio_embeddings(preprocessed_audio)
+        return self.clap_module.audio_encoder(x)[0]
 
 class MLPHead(nn.Module):
     def __init__(self, input_classes: int, output_classes: int, num_layers: int, hidden: int):
@@ -78,16 +81,3 @@ class MLPHead(nn.Module):
 
     def forward(self, x):
         return self.network(x)
-
-    def make_clap_masks(model: nn.Module,
-                    mask_module: nn.Module = MaskModule
-                    ) -> nn.Module:
-        for n, m in model.named_modules():
-            if n in layers.keys():
-                num_features = layers[n]['num_features']
-                feature_dim = layers[n].get('feature_dim', 1)
-                m.mask_module = mask_module(num_features, feature_dim)
-                def hook(model, input, output):
-                    return model.mask_module(output)
-                m.register_forward_hook(hook)
-        return model
