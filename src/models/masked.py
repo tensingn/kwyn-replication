@@ -2,6 +2,9 @@ import torch
 import typing as tp
 from torch import nn
 
+from src.models.model import KWYNModel
+from src.config.config import LayerConfig
+
 def _unsqueeze_as(x: torch.Tensor, target: torch.Tensor
                   ) -> torch.Tensor:
     """
@@ -61,16 +64,14 @@ def mask_hook(model, output):
     """
     return model.mask_module(output)
 
-def make_masked_model(model_name: str, 
-                    layer_indices: tp.List[int],
-                    mask_module: nn.Module = MaskModule
+def make_masked_model(model: KWYNModel, 
+                    layers_to_mask: list[LayerConfig],
                     ) -> nn.Module:
 
-    model = get_model(model_name)
-
-    for n in layer_indices:
-        num_features = model.network[n].num_features
-        model.network[n].mask_module = MaskModule(num_features=num_features, feature_dim=1)
-        model.network[n].register_forward_hook(mask_hook)
+    for l in layers_to_mask:
+        num_features = l.num_features
+        layer = model.get_submodule(l.name)
+        layer.mask_module = MaskModule(num_features=num_features, feature_dim=1)
+        layer.register_forward_hook(mask_hook)
 
     return model

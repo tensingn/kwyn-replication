@@ -1,0 +1,3 @@
+datasets:
+  - name: "src/data/local/ESC-50-master/meta/esc50.csv"
+    num_classes: 50

@@ -1,9 +1,40 @@
 models:
   - name: clap
     embedding_dim: 1024
+    head_type: MLP
+    layers_to_mask:
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block1.bn1"
+        num_features: 64
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block1.bn2"
+        num_features: 64
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block2.bn1"
+        num_features: 128
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block2.bn2"
+        num_features: 128
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block3.bn1"
+        num_features: 256
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block3.bn2"
+        num_features: 256
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block4.bn1"
+        num_features: 512
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block4.bn2"
+        num_features: 512
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block5.bn1"
+        num_features: 1024
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block5.bn2"
+        num_features: 1024
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block6.bn1"
+        num_features: 2048
+      - name: "foundation_model.clap_module.audio_encoder.base.conv_block6.bn2"
+        num_features: 2048
+
   
   - name: musicfm
     embedding_dim: 1024
+    head_type: BiLSTM
+    layers_to_mask: []
 
   - name: wav2vec
     embedding_dim: 768
+    head_type: BiLSTM
+    layers_to_mask: []

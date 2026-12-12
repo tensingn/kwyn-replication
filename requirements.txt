@@ -4,3 +4,7 @@ torchvision
 torchaudio
 python-dotenv
 ipykernel
+datasets
+pyarrow>=21.0.0,<26.0.0
+torchcodec
+tqdm
