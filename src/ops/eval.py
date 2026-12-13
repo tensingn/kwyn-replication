@@ -5,7 +5,7 @@ from tqdm.auto import tqdm
 from src.models.model import KWYNModel
 from src.ops.device import device
 
-def eval(model: KWYNModel, val_loader: DataLoader, epoch: int):
+def eval(model: KWYNModel, val_loader: DataLoader, epoch: int) -> float:
     model.eval()
 
     total = len(val_loader.dataset)
@@ -16,4 +16,4 @@ def eval(model: KWYNModel, val_loader: DataLoader, epoch: int):
             outputs = model(x).detach().cpu()
             correct += (outputs.argmax(dim=1) == batch["label"]).sum().item()
 
-    print(f"Epoch {epoch} accuracy: {correct / total:.2f}")
+    return correct / total

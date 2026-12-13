@@ -5,3 +5,4 @@ wandb/
 **/toy.py
 **/__pycache__/
 **/local/
+artifacts/

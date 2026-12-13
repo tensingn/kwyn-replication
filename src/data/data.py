@@ -1,5 +1,6 @@
 import csv
 import os
+from typing import Optional, Union
 
 import torch
 from datasets import Audio, Dataset as HFDataset, load_dataset
@@ -30,17 +31,33 @@ class AudioDataset(Dataset):
     """PyTorch Dataset wrapping a Hugging Face Dataset with decoded fixed-length audio."""
 
     def __init__(self, hf_dataset: HFDataset, target_len: int):
-        self.ds = hf_dataset
         self.target_len = target_len
+        self.folds = [str(f) for f in hf_dataset["fold"]]
+        self.labels = torch.tensor([int(label) for label in hf_dataset["label"]], dtype=torch.long)
+
+        waveforms = []
+        for item in tqdm(hf_dataset, desc="Caching audio"):
+            waveform = item["audio"].get_all_samples().data.squeeze(0)
+            waveforms.append(_fix_length(waveform, self.target_len))
+        self.waveforms = torch.stack(waveforms)
 
     def __len__(self) -> int:
-        return len(self.ds)
+        return len(self.labels)
 
     def __getitem__(self, idx: int) -> dict:
-        item = self.ds[idx]
-        waveform = item["audio"].get_all_samples().data.squeeze(0)
-        waveform = _fix_length(waveform, self.target_len)
-        return {"x": waveform, "label": int(item["label"])}
+        return {"x": self.waveforms[idx], "label": self.labels[idx]}
+
+
+def build_audio_dataset(
+    dataset_path: str,
+    sampling_rate: int,
+    duration: int = 5,
+) -> AudioDataset:
+    if dataset_path not in VALID_DATASET_PATHS:
+        raise ValueError(f"Dataset path {dataset_path} not available")
+
+    dataset = get_raw_data(dataset_path=dataset_path, sampling_rate=sampling_rate)
+    return AudioDataset(dataset, target_len=duration * sampling_rate)
 
 
 def make_dataset(
@@ -50,32 +67,37 @@ def make_dataset(
     num_workers: int,
     sampling_rate: int,
     duration: int = 5,
+    audio_dataset: Optional[AudioDataset] = None,
 ):
-    if dataset_path not in VALID_DATASET_PATHS:
-        raise ValueError(f"Dataset path {dataset_path} not available")
+    if audio_dataset is None:
+        audio_dataset = build_audio_dataset(
+            dataset_path=dataset_path,
+            sampling_rate=sampling_rate,
+            duration=duration,
+        )
 
-    dataset = get_raw_data(dataset_path=dataset_path, sampling_rate=sampling_rate)
+    train_set, val_set, test_set = split_dataset(audio_dataset, fold)
 
-    train_set, val_set, test_set = split_dataset(
-        dataset, fold, target_len=duration * sampling_rate
-    )
-
+    pin_memory = torch.cuda.is_available()
     train_loader = DataLoader(
         train_set, 
         batch_size=batch_size, 
-        num_workers=num_workers, 
+        num_workers=num_workers,
+        pin_memory=pin_memory,
         shuffle=True
         )
     val_loader = DataLoader(
         val_set, 
         batch_size=batch_size, 
-        num_workers=num_workers, 
+        num_workers=num_workers,
+        pin_memory=pin_memory,
         shuffle=False
         )
     test_loader = DataLoader(
         test_set, 
         batch_size=batch_size, 
-        num_workers=num_workers, 
+        num_workers=num_workers,
+        pin_memory=pin_memory,
         shuffle=False
         )
 
@@ -103,10 +125,20 @@ def get_raw_data(dataset_path: str, sampling_rate: int) -> HFDataset:
     return dataset.cast_column("audio", Audio(sampling_rate=sampling_rate, num_channels=1))
 
 
-def split_dataset(dataset: HFDataset, fold: str, target_len: int = 5 * 44100):
+def split_dataset(
+    dataset: Union[AudioDataset, HFDataset],
+    fold: str,
+    target_len: int = 5 * 44100,
+):
+    if isinstance(dataset, AudioDataset):
+        audio_dataset = dataset
+        folds = audio_dataset.folds
+    else:
+        folds = [str(f) for f in dataset["fold"]]
+        audio_dataset = AudioDataset(dataset, target_len=target_len)
+
     train_indices, val_indices, test_indices = [], [], []
-    # Read only the "fold" column so we don't decode every audio file while splitting.
-    for i, example_fold in enumerate(tqdm(dataset["fold"], desc="Building loaders")):
+    for i, example_fold in enumerate(tqdm(folds, desc="Building loaders")):
         if str(example_fold) != str(fold):
             train_indices.append(i)
         else:
@@ -115,7 +147,6 @@ def split_dataset(dataset: HFDataset, fold: str, target_len: int = 5 * 44100):
     if len(test_indices) == 0:
         test_indices = val_indices
 
-    audio_dataset = AudioDataset(dataset, target_len=target_len)
     train_set = Subset(audio_dataset, indices=train_indices)
     val_set = Subset(audio_dataset, indices=val_indices)
     test_set = Subset(audio_dataset, indices=test_indices)

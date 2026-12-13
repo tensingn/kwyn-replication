@@ -65,56 +65,99 @@ def mask_hook(model, input, output):
     """
     return model.mask_module(output)
 
+def make_clap_masks(model: nn.Module, 
+                    layers_to_mask: list[LayerConfig],
+                    mask_module: nn.Module = MaskModule
+                    ) -> nn.Module:
+    """
+    Model : model to apply masks on
+    Layers : Layers to mask outputs. For each layer, the number of features, 
+    as well as the index of the feature (in the output) must be specified
+    """
+    for n, m in model.named_modules():
+        if n in [l.name for l in layers_to_mask]:
+            layer = next((la for la in layers_to_mask if la.name == n), None)
+            num_features = layer.num_features
+            feature_dim = layer.feature_dim
+            m.mask_module = mask_module(num_features, feature_dim)
+            def hook(model, input, output):
+                return model.mask_module(output)
+            m.register_forward_hook(hook)
+    return model
+
 def make_masked_model(model: KWYNModel, 
                     layers_to_mask: list[LayerConfig],
                     ) -> nn.Module:
-
     for l in layers_to_mask:
         num_features = l.num_features
         layer = model.get_submodule(l.name)
-        layer.mask_module = MaskModule(num_features=num_features, feature_dim=1)
+        layer.mask_module = MaskModule(num_features=num_features, feature_dim=l.feature_dim)
         layer.register_forward_hook(mask_hook)
 
     return model
 
+def _get_executed_modules(model: nn.Module) -> list[tuple[str, nn.Module]]:
+    traced = fx.symbolic_trace(model)
+    return [
+        (node.target, model.get_submodule(node.target))
+        for node in traced.graph.nodes
+        if node.op == "call_module"
+    ]
+
+
 def trim_model(model: KWYNModel, trimmable_layers: list[LayerConfig]):
-    current_layers, previous_layers, next_layers = [], [], []
+    executed = _get_executed_modules(model)
+    executed_names = [name for name, _ in executed]
+
     for l in trimmable_layers:
         layer = model.get_submodule(l.name)
-        _, previous_layer = get_prev_executed_layer(model, l.name)
-        _, next_layer = get_next_executed_layer(model, l.name)
+        if not hasattr(layer, "mask_module"):
+            continue
 
-        if hasattr(layer, "mask_module"):
-            trimmed_out_features = layer.mask_module.masked_indexes
-            num_features = layer.mask_module.num_features
-            kept_out_features = [feat for feat in range(num_features) if feat not in trimmed_out_features] # feature that will not be trimmed
-            layer.kept_out_features = kept_out_features
+        idx = executed_names.index(l.name) if l.name in executed_names else -1
+        previous_layer = executed[idx - 1][1] if idx > 0 else None
+        next_layer = executed[idx + 1][1] if 0 <= idx < len(executed) - 1 else None
 
-            delattr(layer, "mask_module") # Delete mask
-            layer._forward_hooks = tp.OrderedDict() # remove hook
+        trimmed_out_features = layer.mask_module.masked_indexes
+        num_features = layer.mask_module.num_features
+        kept_out_features = [feat for feat in range(num_features) if feat not in trimmed_out_features]
+        if not kept_out_features:
+            kept_out_features = [int(layer.mask_module.mask.argmax().item())]
 
-            current_layers.append(layer)
-            previous_layers.append(previous_layer)
-            next_layers.append(next_layer)
-        
-    for current_layer, previous_layer, next_layer in zip(current_layers, previous_layers, next_layers):
-        if hasattr(current_layer, "mask_module"):
-            if previous_layer is not None:
-                previous_layer.kept_out_features = current_layer.kept_out_features
-            if next_layer is not None:
-                next_layer.kept_in_features = current_layer.kept_out_features
+        layer.kept_out_features = kept_out_features
+        if previous_layer is not None:
+            previous_layer.kept_out_features = kept_out_features
+        if next_layer is not None:
+            next_layer.kept_in_features = kept_out_features
 
-    for n, m in model.named_modules():
+        delattr(layer, "mask_module")
+        layer._forward_hooks = tp.OrderedDict()
+
+    for _, m in model.named_modules():
         if hasattr(m, "kept_in_features"):
-            m.weight.data = m.weight.data[:, m.kept_in_features]
+            kept_in = m.kept_in_features
+            m.weight = nn.Parameter(m.weight.detach()[:, kept_in], requires_grad=m.weight.requires_grad)
+            if hasattr(m, "in_channels"):
+                m.in_channels = len(kept_in)
+            if hasattr(m, "in_features"):
+                m.in_features = len(kept_in)
+            delattr(m, "kept_in_features")
         if hasattr(m, "kept_out_features"):
-            m.weight.data = m.weight.data[m.kept_out_features]
+            kept_out = m.kept_out_features
+            m.weight = nn.Parameter(m.weight.detach()[kept_out], requires_grad=m.weight.requires_grad)
             if hasattr(m, "bias") and m.bias is not None:
-                m.bias.data = m.bias.data[m.kept_out_features]
+                m.bias = nn.Parameter(m.bias.detach()[kept_out], requires_grad=m.bias.requires_grad)
             if hasattr(m, "running_mean") and m.running_mean is not None:
-                m.running_mean = m.running_mean[m.kept_out_features]
+                m.running_mean = m.running_mean[kept_out]
             if hasattr(m, "running_var") and m.running_var is not None:
-                m.running_var = m.running_var[m.kept_out_features]
+                m.running_var = m.running_var[kept_out]
+            if hasattr(m, "out_channels"):
+                m.out_channels = len(kept_out)
+            if hasattr(m, "out_features"):
+                m.out_features = len(kept_out)
+            if hasattr(m, "num_features"):
+                m.num_features = len(kept_out)
+            delattr(m, "kept_out_features")
 
 def get_prev_executed_layer(model: nn.Module, target_name: str):
     traced = fx.symbolic_trace(model)

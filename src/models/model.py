@@ -60,6 +60,8 @@ class ClapModel(nn.Module):
         super().__init__()
         self.clap = CLAP(version='2022', use_cuda=use_cuda)
         self.clap_module = self.clap.clap
+        if hasattr(self.clap_module, "caption_encoder"):
+            del self.clap_module.caption_encoder
 
     def forward(self, x):
         # preprocessed_audio = self.clap.preprocess_audio(x, resample=True).to(device)

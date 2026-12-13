@@ -37,6 +37,7 @@ def load_yml_config(models_path: str, datasets_path: str):
 class LayerConfig:
     name: str
     num_features: int
+    feature_dim: int = 1
 
 @dataclass
 class ModelConfig:
