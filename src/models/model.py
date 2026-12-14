@@ -6,8 +6,10 @@ from msclap import CLAP
 from src.ops.device import use_cuda
 
 CLAP2022 = "clap"
+WAV2VEC = "wav2vec"
 VALID_MODEL_NAMES = [
-    CLAP2022
+    CLAP2022,
+    WAV2VEC
 ]
 
 
@@ -67,6 +69,27 @@ class ClapModel(nn.Module):
         # preprocessed_audio = self.clap.preprocess_audio(x, resample=True).to(device)
         # return self.clap._get_audio_embeddings(preprocessed_audio)
         return self.clap_module.audio_encoder(x)[0]
+
+class Wav2VecModel(nn.Module):
+    def __init__(self,
+                 layer_idx: int,
+                 time_avg: float
+    ):
+        super().__init__()
+        bundle = torchaudio.pipelines.WAV2VEC2_ASR_BASE_960H
+        model_sr = bundle.sample_rate 
+        wav2vec = bundle.get_model()
+        if layer_idx!=-1:
+            wav2vec.encoder.transformer.layers = wav2vec.encoder.transformer.layers[:layer_idx+1]
+        self.wav2vec = wav2vec
+        self.layer_idx = layer_idx
+        self.time_avg = time_avg
+
+    def forward(self, x):
+        emb = self.wave2vec.extract_features(x)[0][self.layer_idx]
+        if self.time_avg:
+            emb = emb.mean(1) # B T C -> B C
+        return emb
 
 class MLPHead(nn.Module):
     def __init__(self, input_classes: int, output_classes: int, num_layers: int, hidden: int):
