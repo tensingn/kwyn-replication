@@ -16,7 +16,8 @@ def load_yml_config(models_path: str, datasets_path: str):
                 name=c["name"], 
                 embedding_dim=c["embedding_dim"], 
                 head_type=c["head_type"],
-                layers_to_mask=layers_to_mask)
+                layers_to_mask=layers_to_mask,
+                layer_stop_idx=c["layer_stop_idx"])
         models.append(m)
 
     with open(datasets_path, "r", encoding="utf-8") as file:
@@ -26,7 +27,8 @@ def load_yml_config(models_path: str, datasets_path: str):
         d = DatasetConfig(
                 name=c["name"],
                 num_classes=c["num_classes"],
-                sampling_rate=c["sampling_rate"])
+                sampling_rate=c["sampling_rate"],
+                duration=c["duration"])
         datasets.append(d)
 
     config = Config(models=models, datasets=datasets)
@@ -45,12 +47,14 @@ class ModelConfig:
     embedding_dim: str
     head_type: str
     layers_to_mask: list[LayerConfig]
+    layer_stop_idx: int = -1
 
-@dataclass 
+@dataclass
 class DatasetConfig:
     name: str
     num_classes: int
     sampling_rate: int
+    duration: int
 
 @dataclass
 class Config:

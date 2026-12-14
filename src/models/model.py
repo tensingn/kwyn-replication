@@ -1,8 +1,10 @@
 import json
 
+import torchaudio
 from torch import nn
 from msclap import CLAP
 
+from src.config.config import ModelConfig
 from src.ops.device import use_cuda
 
 CLAP2022 = "clap"
@@ -20,11 +22,14 @@ VALID_HEAD_TYPES = [
     BILSTM
 ]
 
-def get_model(model_name: str) -> nn.Module:
+def get_model(model_config: ModelConfig) -> nn.Module:
+    model_name = model_config.name
     if model_name not in VALID_MODEL_NAMES:
         raise ValueError(f"Model name {model_name} not available")
     elif model_name == CLAP2022:
         return ClapModel()
+    elif model_name == WAV2VEC:
+        return Wav2VecModel(layer_idx=model_config.layer_stop_idx)
 
 def build_head(head_type: str, input_classes: int, output_classes: int, num_layers: int, hidden: int):
     if head_type not in VALID_HEAD_TYPES:
@@ -37,15 +42,15 @@ def build_head(head_type: str, input_classes: int, output_classes: int, num_laye
 class KWYNModel(nn.Module):
     def __init__(
             self, 
-            foundation_model_name: str,
+            foundation_model_config: ModelConfig,
             head_type: str,
             input_classes: int,
             output_classes: int,
             classification_layers: int = 2,
             classification_hidden: int = 1024):
         super().__init__()
-        self.foundation_model = get_model(foundation_model_name)
-        self.foundation_model_name = foundation_model_name
+        self.foundation_model = get_model(foundation_model_config)
+        self.foundation_model_name = foundation_model_config.name
         self.head = build_head(
                         head_type=head_type,
                         input_classes=input_classes,
@@ -73,11 +78,11 @@ class ClapModel(nn.Module):
 class Wav2VecModel(nn.Module):
     def __init__(self,
                  layer_idx: int,
-                 time_avg: float
+                 time_avg: bool=True
     ):
         super().__init__()
         bundle = torchaudio.pipelines.WAV2VEC2_ASR_BASE_960H
-        model_sr = bundle.sample_rate 
+        self.model_sr = bundle.sample_rate 
         wav2vec = bundle.get_model()
         if layer_idx!=-1:
             wav2vec.encoder.transformer.layers = wav2vec.encoder.transformer.layers[:layer_idx+1]
@@ -86,7 +91,7 @@ class Wav2VecModel(nn.Module):
         self.time_avg = time_avg
 
     def forward(self, x):
-        emb = self.wave2vec.extract_features(x)[0][self.layer_idx]
+        emb = self.wav2vec.extract_features(x)[0][self.layer_idx]
         if self.time_avg:
             emb = emb.mean(1) # B T C -> B C
         return emb

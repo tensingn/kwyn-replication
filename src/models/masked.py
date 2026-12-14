@@ -1,10 +1,12 @@
+from types import MethodType
+
 import torch
 import torch.fx as fx
 import typing as tp
 from torch import nn
 
-from src.models.model import KWYNModel
-from src.config.config import LayerConfig
+from src.models.model import KWYNModel, CLAP2022, WAV2VEC
+from src.config.config import LayerConfig, ModelConfig
 
 def _unsqueeze_as(x: torch.Tensor, target: torch.Tensor
                   ) -> torch.Tensor:
@@ -56,7 +58,7 @@ class MaskModule(nn.Module):
         
     def forward(self, x: torch.Tensor)->torch.Tensor:
         mask = _unsqueeze_as(self.binary_mask, x)
-        mask = mask.transpose(1, self.feature_dim)
+        mask = mask.transpose(1, self.feature_dim).to(x.dtype)
         return x*mask
 
 def mask_hook(model, input, output):
@@ -85,10 +87,17 @@ def make_clap_masks(model: nn.Module,
             m.register_forward_hook(hook)
     return model
 
-def make_masked_model(model: KWYNModel, 
-                    layers_to_mask: list[LayerConfig],
+def make_masked_model(model: KWYNModel,
+                      model_config: ModelConfig) -> nn.Module:
+    if model_config.name == CLAP2022:
+        return make_clap_masks(model=model, model_config=model_config)
+    elif model_config.name == WAV2VEC:
+        return make_wav2vec_masks(model=model, layer_stop_idx=model_config.layer_stop_idx)
+
+def make_clap_masks(model: KWYNModel, 
+                    model_config: ModelConfig,
                     ) -> nn.Module:
-    for l in layers_to_mask:
+    for l in model_config.layers_to_mask:
         num_features = l.num_features
         layer = model.get_submodule(l.name)
         layer.mask_module = MaskModule(num_features=num_features, feature_dim=l.feature_dim)
@@ -103,6 +112,114 @@ def _get_executed_modules(model: nn.Module) -> list[tuple[str, nn.Module]]:
         for node in traced.graph.nodes
         if node.op == "call_module"
     ]
+
+def _wav2vec_masked_conv_forward(self, x, length,):
+    """
+    Args:
+        x (Tensor): Shape: ``[batch, in_channels, in_frame]``.
+        length (Tensor or None, optional): Shape ``[batch, ]``.
+    Returns:
+        Tensor: Shape ``[batch, out_channels, out_frames]``.
+        Optional[Tensor]: Shape ``[batch, ]``.
+    """
+    x = self.conv(x)
+    if self.layer_norm is not None:
+        x = self.layer_norm(x)
+    x = nn.functional.gelu(x)
+
+    if hasattr(self, 'mask_module'):
+        x = self.mask_module(x)
+    if length is not None:
+        length = torch.div(length - self.kernel_size, self.stride, rounding_mode="floor") + 1
+        # When input length is 0, the resulting length can be negative. So fix it here.
+        length = torch.max(torch.zeros_like(length), length)
+    return x, length
+
+def _wav2vec_masked_mha_forward(self,
+                                x,
+                                attention_mask = None,
+                                position_bias = None,key_padding_mask = None,
+                                ):
+        """
+        Args:
+            x (Tensor): shape: ``[batch_size, sequence_length, embed_dim]``.
+            attention_mask (Tensor or ``None``, optional):
+                shape: ``[batch_size, 1, sequence_length, sequence_length]``
+            position_bias: Not used. Only for the compatibility with :py:class:`WavLMSelfAttention`.
+            key_padding_mask (Tensor or ``None``): Not used. Only for the compatibility with
+                :py:class:`WavLMSelfAttention`.
+        Returns:
+            (Tensor, ``None``): The resulting attention output and ``None`` (necessary for compatibility
+                with :py:class:`WavLMSelAttention`).
+                Attention output shape: ``[batch, sequence_length, embed_dim]``.
+        """
+        if x.ndim != 3 or x.shape[2] != self.embed_dim:
+            raise ValueError(
+                f"The expected input shape is (batch, sequence, embed_dim=={self.embed_dim}). " f"Found {x.shape}."
+            )
+        batch_size, length, embed_dim = x.size()
+        if attention_mask is not None:
+            shape_ = (batch_size, 1, length, length)
+            if attention_mask.size() != shape_:
+                raise ValueError(f"The expected attention mask shape is {shape_}. " f"Found {attention_mask.size()}.")
+
+        shape = (batch_size, length, self.num_heads, self.head_dim)
+        q = self.q_proj(x).view(*shape).transpose(2, 1)  # B, nH, L, Hd
+        k = self.k_proj(x).view(*shape).transpose(2, 1)  # B, nH, L, Hd
+        v = self.v_proj(x).view(*shape).transpose(2, 1)  # B, nH, L, Hd
+        dropout = self.dropout if self.training else 0.0
+        attn_output = torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, attn_mask=attention_mask, dropout_p=dropout, is_causal=False
+        )
+        if hasattr(self, 'mask_module'):
+            attn_output = self.mask_module(attn_output)
+        attn_output = attn_output.transpose(1, 2).reshape(batch_size, -1, self.num_heads * self.head_dim)
+        output = self.out_proj(attn_output)
+        return output, None  # Necessary for compatibility with WavLMSelAttention
+
+def _wav2vec_masked_ffn_forward(self, x):
+    """
+    Args:
+        x (Tensor): shape: `(batch, sequence_length, io_features)`
+    Returns:
+        x (Tensor): shape: `(batch, sequence_length, io_features)`
+    """
+    x = self.intermediate_dense(x)
+    x = torch.nn.functional.gelu(x)
+    x = self.intermediate_dropout(x)
+    if hasattr(self, 'mask_module'):
+        x=self.mask_module(x)
+    
+    x = self.output_dense(x)
+    x = self.output_dropout(x)
+    return x
+
+def make_wav2vec_masks(model: nn.Module, 
+                       mask_module: nn.Module = MaskModule,  
+                       exclude_layers: tp.List[str]=[], 
+                       layer_stop_idx: int=-1,
+                       allowlist: tp.Optional[tp.List[str]]=None, 
+                       )->nn.Module:
+    layer_idx=0
+    for n, m in model.named_modules():
+        if n in exclude_layers:
+            continue
+        if allowlist is not None and (n not in allowlist):
+            continue
+        if 'conv_layers' in n:
+            if n.split('.')[-2]=='conv_layers':
+                m.mask_module = mask_module(m.conv.weight.shape[0])
+                m.forward = MethodType(_wav2vec_masked_conv_forward, m)
+        if n.endswith('feed_forward'):
+            m.mask_module = mask_module(m.intermediate_dense.weight.shape[0], feature_dim=-1)
+            m.forward = MethodType(_wav2vec_masked_ffn_forward, m)
+        if n.endswith('attention'):
+            m.mask_module = mask_module(m.num_heads)
+            m.forward = MethodType(_wav2vec_masked_mha_forward, m)  
+            layer_idx+=1
+            if (layer_stop_idx!=-1) and (layer_idx>=layer_stop_idx):
+                break
+    return model
 
 
 def trim_model(model: KWYNModel, trimmable_layers: list[LayerConfig]):

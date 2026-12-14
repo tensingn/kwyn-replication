@@ -28,6 +28,10 @@ class Trainer():
 
         model.to(device)
 
+        for name, param in model.foundation_model.named_parameters():
+            if "mask_module" not in name:
+                param.requires_grad = False
+
         total_params = sum(p.numel() for p in model.parameters())
         # trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
         # frozen_params = total_params - trainable_params
@@ -42,37 +46,41 @@ class Trainer():
 
         loss_function = nn.CrossEntropyLoss()
         sparsity_loss = SparsityLoss(target=target_sparsity)
+        use_amp = device.type == "cuda"
+        scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
         for e in range(epochs):
             model.train()
             model.foundation_model.eval()
-            total_loss_this_epoch = 0
-            regular_loss_this_epoch = 0
-            sparsity_loss_this_epoch = 0
+            total_loss_this_epoch = torch.zeros((), device=device)
+            regular_loss_this_epoch = torch.zeros((), device=device)
+            sparsity_loss_this_epoch = torch.zeros((), device=device)
             for batch in tqdm(train_loader, desc=f"Training epoch: {e}"):
-                x = batch["x"].to(device)
-                labels = batch["label"].to(device)
+                x = batch["x"].to(device, non_blocking=True)
+                labels = batch["label"].to(device, non_blocking=True)
 
-                logits = model(x)
+                optimizer.zero_grad(set_to_none=True)
+                with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                    logits = model(x)
+                    regular_loss_value = loss_function(logits, labels)
+                sparsity_loss_value = (sparsity_loss_weight * sparsity_loss(model)).to(device)
+                total_loss = regular_loss_value.float() + sparsity_loss_value
 
-                model.zero_grad()
-                regular_loss_value = loss_function(logits, labels)
-                sparsity_loss_value = (sparsity_loss_weight * sparsity_loss(model))
-                total_loss = regular_loss_value + sparsity_loss_value
-                total_loss.backward()
-                optimizer.step()
+                scaler.scale(total_loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
 
-                total_loss_this_epoch += total_loss.item()
-                regular_loss_this_epoch += regular_loss_value.item()
-                sparsity_loss_this_epoch += sparsity_loss_value.item()
+                total_loss_this_epoch += total_loss.detach()
+                regular_loss_this_epoch += regular_loss_value.detach()
+                sparsity_loss_this_epoch += sparsity_loss_value.detach()
 
             val_accuracy = eval(model, val_loader, e)
             wandb.log(
                 {
                     "epoch": e,
-                    "train/total_loss": total_loss_this_epoch,
-                    "train/regular_loss": regular_loss_this_epoch,
-                    "train/sparsity_loss": sparsity_loss_this_epoch,
+                    "train/total_loss": total_loss_this_epoch.item(),
+                    "train/regular_loss": regular_loss_this_epoch.item(),
+                    "train/sparsity_loss": sparsity_loss_this_epoch.item(),
                     "val/accuracy": val_accuracy,
                 },
                 step=e,

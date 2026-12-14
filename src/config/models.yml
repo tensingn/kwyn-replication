@@ -27,14 +27,17 @@ models:
         num_features: 2048
       - name: "foundation_model.clap_module.audio_encoder.base.conv_block6.bn2"
         num_features: 2048
+    layer_stop_idx: null
 
   
   - name: musicfm
     embedding_dim: 1024
     head_type: BiLSTM
     layers_to_mask: []
+    layer_stop_idx: 7
 
   - name: wav2vec
     embedding_dim: 768
-    head_type: BiLSTM
+    head_type: MLP
     layers_to_mask: []
+    layer_stop_idx: -1

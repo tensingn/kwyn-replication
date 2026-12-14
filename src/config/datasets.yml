@@ -2,7 +2,14 @@ datasets:
   - name: "src/data/local/ESC-50-master/meta/esc50.csv"
     num_classes: 50
     sampling_rate: 44100
+    duration: 5
 
   - name: "ashraq/esc50"
     num_classes: 50
     sampling_rate: 44100
+    duration: 5
+
+  - name: "google/speech_commands"
+    num_classes: 30
+    sampling_rate: 16000
+    duration: 1
