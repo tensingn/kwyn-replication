@@ -6,6 +6,7 @@ import typing as tp
 from torch import nn
 
 from src.models.model import KWYNModel, CLAP2022, WAV2VEC
+from src.models.trim_wav2vec import trim_wav2vec
 from src.config.config import LayerConfig, ModelConfig
 
 def _unsqueeze_as(x: torch.Tensor, target: torch.Tensor
@@ -222,7 +223,11 @@ def make_wav2vec_masks(model: nn.Module,
     return model
 
 
-def trim_model(model: KWYNModel, trimmable_layers: list[LayerConfig]):
+def trim_model(model: KWYNModel, trimmable_layers: tp.Optional[list[LayerConfig]] = None):
+    if model.foundation_model_name == WAV2VEC:
+        return trim_wav2vec(model)
+    if trimmable_layers is None:
+        raise ValueError("trimmable_layers is required for non-wav2vec models")
     executed = _get_executed_modules(model)
     executed_names = [name for name, _ in executed]
 
@@ -275,6 +280,7 @@ def trim_model(model: KWYNModel, trimmable_layers: list[LayerConfig]):
             if hasattr(m, "num_features"):
                 m.num_features = len(kept_out)
             delattr(m, "kept_out_features")
+    return model
 
 def get_prev_executed_layer(model: nn.Module, target_name: str):
     traced = fx.symbolic_trace(model)

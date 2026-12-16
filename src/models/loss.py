@@ -31,5 +31,5 @@ class SparsityLoss(nn.Module):
         loss = 0
         for mask in masks.values():
             loss = loss+(torch.mean(torch.sigmoid(mask))/len(masks))
-        loss = (loss-self.target)**(self.power)
+        loss = (loss-(1-self.target))**(self.power)
         return loss
