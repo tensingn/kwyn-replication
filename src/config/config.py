@@ -1,8 +1,14 @@
 from dataclasses import dataclass
+from typing import Optional
 
 import yaml
 
-def load_yml_config(models_path: str, datasets_path: str):
+KWS = "kws"
+TASKS = [
+    KWS
+]
+
+def load_yml_config(models_path: str, datasets_path: str, tasks_path: str = "src/config/tasks.yml"):
     with open(models_path, "r", encoding="utf-8") as file:
         data = yaml.safe_load(file)
     
@@ -22,6 +28,7 @@ def load_yml_config(models_path: str, datasets_path: str):
 
     with open(datasets_path, "r", encoding="utf-8") as file:
         data = yaml.safe_load(file)
+
     datasets = []
     for c in data["datasets"]:
         d = DatasetConfig(
@@ -31,9 +38,29 @@ def load_yml_config(models_path: str, datasets_path: str):
                 duration=c["duration"])
         datasets.append(d)
 
-    config = Config(models=models, datasets=datasets)
+    with open(tasks_path, "r", encoding="utf-8") as file:
+        data = yaml.safe_load(file)
+
+    tasks = []
+    for c in data["tasks"]:
+        t = TaskConfig(
+                name=c["name"],
+                num_classes_override=c.get("num_classes_override"),
+                background_gain_min=c.get("background_gain_min", 0.0),
+                background_gain_max=c.get("background_gain_max", 1.0),
+            )
+        tasks.append(t)
+
+    config = Config(models=models, datasets=datasets, tasks=tasks)
 
     return config
+
+@dataclass
+class TaskConfig:
+    name: str
+    num_classes_override: Optional[int] = None
+    background_gain_min: float = 0.0
+    background_gain_max: float = 1.0
 
 @dataclass
 class LayerConfig:
@@ -60,3 +87,4 @@ class DatasetConfig:
 class Config:
     models: list[ModelConfig]
     datasets: list[DatasetConfig]
+    tasks: list[TaskConfig]

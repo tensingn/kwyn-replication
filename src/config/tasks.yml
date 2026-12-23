@@ -1,0 +1,5 @@
+tasks:
+  - name: kws
+    num_classes_override: 3
+    background_gain_min: 0.0
+    background_gain_max: 1.0
