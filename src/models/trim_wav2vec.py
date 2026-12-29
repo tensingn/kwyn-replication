@@ -98,7 +98,7 @@ def _trim_conv(conv_module: nn.Module)->nn.Module:
     trim_weight_bias(conv_module.conv)
     return conv_module
 
-def trim_wav2vec(wav2vec: nn.Module)->nn.Module:
+def _get_wav2vec_prefix(wav2vec: nn.Module) -> str:
     if hasattr(wav2vec, "foundation_model") and hasattr(wav2vec.foundation_model, "wav2vec"):
         _name = "foundation_model.wav2vec"
     elif hasattr(wav2vec, "foundation_model"):
@@ -107,7 +107,113 @@ def trim_wav2vec(wav2vec: nn.Module)->nn.Module:
         _name = "wav2vec"
     else:
         _name = ""
-    prefix = f"{_name}." if _name else ""
+    return f"{_name}." if _name else ""
+
+
+@torch.no_grad()
+def compute_wav2vec_effective_sparsity(wav2vec: nn.Module) -> dict:
+    """Compute exact post-trim parameter count and sparsity without mutating the model.
+
+    Mirrors ``trim_wav2vec`` layer by layer (attention heads, FFN hidden units,
+    coupled conv layers 1..5 -> 2..6, and deleted ``mask_module`` parameters).
+    """
+    prefix = _get_wav2vec_prefix(wav2vec)
+    total_params = sum(p.numel() for p in wav2vec.parameters())
+    removed = 0
+
+    conv_kept_out: dict[int, int] = {}
+    conv_blocks = set()
+    for conv_block in range(1, 6):
+        cur_block_name = f"{prefix}feature_extractor.conv_layers.{conv_block}"
+        cur_block = sequential_getattr(wav2vec, cur_block_name)
+        if not hasattr(cur_block, "mask_module"):
+            continue
+        mask = cur_block.mask_module.binary_mask.squeeze()
+        kept_out = max(1, int(torch.count_nonzero(mask).item()))
+        conv_kept_out[conv_block] = kept_out
+        conv_blocks.add(cur_block_name)
+
+    # Mirror coupled conv channel trimming across conv_layers 1..6.
+    for conv_idx in range(1, 7):
+        conv_layer = sequential_getattr(wav2vec, f"{prefix}feature_extractor.conv_layers.{conv_idx}.conv")
+        orig_out, orig_in_per_group = conv_layer.weight.shape[0], conv_layer.weight.shape[1]
+        kernel_numel = conv_layer.weight[0, 0].numel()
+        new_out = conv_kept_out.get(conv_idx, orig_out)
+        new_in_per_group = conv_kept_out.get(conv_idx - 1, orig_in_per_group)
+        orig_params = conv_layer.weight.numel() + (conv_layer.bias.numel() if conv_layer.bias is not None else 0)
+        new_params = new_out * new_in_per_group * kernel_numel + (new_out if conv_layer.bias is not None else 0)
+        removed += orig_params - new_params
+
+    skip_mask_delete = {
+        f"{prefix}feature_extractor.conv_layers.0",
+        f"{prefix}feature_extractor.conv_layers.6",
+    }
+    for n, m in wav2vec.named_modules():
+        if not hasattr(m, "mask_module"):
+            continue
+        if n in skip_mask_delete:
+            continue
+
+        if n in conv_blocks:
+            removed += sum(p.numel() for p in m.mask_module.parameters())
+        elif "attention" in n:
+            mask = m.mask_module.binary_mask.squeeze()
+            kept_heads = int(torch.count_nonzero(mask).item())
+            orig_attn = sum(
+                p.numel()
+                for proj in (m.q_proj, m.k_proj, m.v_proj, m.out_proj)
+                for p in proj.parameters()
+            )
+            if kept_heads == 0:
+                new_attn = m.out_proj.bias.numel() if m.out_proj.bias is not None else 0
+            else:
+                embed_dim = m.q_proj.weight.shape[0]
+                head_size = embed_dim // len(mask)
+                kept_dim = kept_heads * head_size
+                new_attn = 0
+                for proj in (m.q_proj, m.k_proj, m.v_proj):
+                    new_attn += kept_dim * proj.weight.shape[1]
+                    if proj.bias is not None:
+                        new_attn += kept_dim
+                new_attn += m.out_proj.weight.shape[0] * kept_dim
+                if m.out_proj.bias is not None:
+                    new_attn += m.out_proj.bias.numel()
+            removed += orig_attn - new_attn
+            removed += sum(p.numel() for p in m.mask_module.parameters())
+        elif "feed_forward" in n:
+            mask = m.mask_module.binary_mask.squeeze()
+            kept_dim = int(torch.count_nonzero(mask).item())
+            orig_ffn = sum(
+                p.numel()
+                for proj in (m.intermediate_dense, m.output_dense)
+                for p in proj.parameters()
+            )
+            if kept_dim == 0:
+                new_ffn = m.output_dense.bias.numel() if m.output_dense.bias is not None else 0
+            else:
+                new_ffn = kept_dim * m.intermediate_dense.weight.shape[1]
+                if m.intermediate_dense.bias is not None:
+                    new_ffn += kept_dim
+                new_ffn += m.output_dense.weight.shape[0] * kept_dim
+                if m.output_dense.bias is not None:
+                    new_ffn += m.output_dense.bias.numel()
+            removed += orig_ffn - new_ffn
+            removed += sum(p.numel() for p in m.mask_module.parameters())
+        else:
+            raise ValueError(n)
+
+    trimmed_params = total_params - removed
+    sparsity = 1.0 - (trimmed_params / total_params) if total_params > 0 else 0.0
+    return {
+        "untrimmed_params": total_params,
+        "trimmed_params": trimmed_params,
+        "sparsity": sparsity,
+        "sparsity_pct": 100.0 * sparsity,
+    }
+
+
+def trim_wav2vec(wav2vec: nn.Module)->nn.Module:
+    prefix = _get_wav2vec_prefix(wav2vec)
 
     conv_layers = []
     for conv_block in range(1, 6):

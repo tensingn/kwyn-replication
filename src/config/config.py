@@ -48,6 +48,7 @@ def load_yml_config(models_path: str, datasets_path: str, tasks_path: str = "src
                 num_classes_override=c.get("num_classes_override"),
                 background_gain_min=c.get("background_gain_min", 0.0),
                 background_gain_max=c.get("background_gain_max", 1.0),
+                negative_to_positive_ratio=c.get("negative_to_positive_ratio"),
             )
         tasks.append(t)
 
@@ -61,6 +62,7 @@ class TaskConfig:
     num_classes_override: Optional[int] = None
     background_gain_min: float = 0.0
     background_gain_max: float = 1.0
+    negative_to_positive_ratio: Optional[float] = None
 
 @dataclass
 class LayerConfig:

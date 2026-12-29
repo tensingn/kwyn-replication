@@ -6,7 +6,7 @@ import typing as tp
 from torch import nn
 
 from src.models.model import KWYNModel, CLAP2022, WAV2VEC
-from src.models.trim_wav2vec import trim_wav2vec
+from src.models.trim_wav2vec import compute_wav2vec_effective_sparsity, trim_wav2vec
 from src.config.config import LayerConfig, ModelConfig
 
 def _unsqueeze_as(x: torch.Tensor, target: torch.Tensor
@@ -221,6 +221,15 @@ def make_wav2vec_masks(model: nn.Module,
             if (layer_stop_idx!=-1) and (layer_idx>=layer_stop_idx):
                 break
     return model
+
+
+def compute_effective_sparsity(model: KWYNModel) -> dict:
+    """Compute exact post-trim parameter count and sparsity without mutating the model."""
+    if model.foundation_model_name == WAV2VEC:
+        return compute_wav2vec_effective_sparsity(model)
+    raise NotImplementedError(
+        f"Effective sparsity estimation is not implemented for {model.foundation_model_name!r}"
+    )
 
 
 def trim_model(model: KWYNModel, trimmable_layers: tp.Optional[list[LayerConfig]] = None):

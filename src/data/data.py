@@ -212,6 +212,14 @@ def _validate_task_args(
                 f"Invalid background gain range: "
                 f"[{task_config.background_gain_min}, {task_config.background_gain_max}]"
             )
+        if (
+            task_config.negative_to_positive_ratio is not None
+            and task_config.negative_to_positive_ratio <= 0
+        ):
+            raise ValueError(
+                f"negative_to_positive_ratio must be > 0, "
+                f"got {task_config.negative_to_positive_ratio}"
+            )
         if task_config.num_classes_override is not None and task_config.num_classes_override != len(KWS_LABEL_NAMES):
             raise ValueError(
                 f"Task {KWS!r} produces {len(KWS_LABEL_NAMES)} classes, "
@@ -236,6 +244,7 @@ def build_audio_dataset(
         dataset, sc_path = _load_speech_commands(
             task=task,
             target_word=target_word,
+            negative_to_positive_ratio=task_config.negative_to_positive_ratio,
             return_path=True,
         )
         dataset = dataset.cast_column("audio", Audio(sampling_rate=sampling_rate, num_channels=1))
@@ -403,6 +412,8 @@ def _load_speech_commands(
     url: str = "speech_commands_v0.01",
     task: Optional[str] = None,
     target_word: Optional[str] = None,
+    negative_to_positive_ratio: Optional[float] = None,
+    seed: int = 42,
     return_path: bool = False,
 ) -> Union[HFDataset, tuple[HFDataset, str]]:
     """Load Speech Commands v0.01 splits via torchaudio into an HFDataset with fold labels."""
@@ -426,6 +437,23 @@ def _load_speech_commands(
             raise ValueError(
                 f"target_word {target_word!r} not found in Speech Commands classes: {available_labels}"
             )
+
+        if negative_to_positive_ratio is not None:
+            if negative_to_positive_ratio <= 0:
+                raise ValueError(
+                    f"negative_to_positive_ratio must be > 0, got {negative_to_positive_ratio}"
+                )
+            rng = random.Random(seed)
+            sampled_records = []
+            for fold_name in ["train", "validation", "test"]:
+                pos_recs = [r for r in records if r[1] == fold_name and r[2] == target_word]
+                neg_recs = [r for r in records if r[1] == fold_name and r[2] != target_word]
+                max_neg = int(round(len(pos_recs) * negative_to_positive_ratio))
+                if len(neg_recs) > max_neg:
+                    neg_recs = rng.sample(neg_recs, max_neg)
+                sampled_records.extend(pos_recs)
+                sampled_records.extend(neg_recs)
+            records = sampled_records
 
         dataset = HFDataset.from_dict({
             "audio": [r[0] for r in records],
