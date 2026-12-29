@@ -6,7 +6,7 @@ from typing import Optional, Union
 
 import torch
 from datasets import Audio, Dataset as HFDataset, DatasetDict, concatenate_datasets, load_dataset
-from torch.utils.data import DataLoader, Dataset, Subset
+from torch.utils.data import DataLoader, Dataset, Subset, WeightedRandomSampler
 from torchaudio.datasets import SPEECHCOMMANDS
 from tqdm.auto import tqdm
 
@@ -289,6 +289,21 @@ def build_audio_dataset(
     )
 
 
+def _make_weighted_sampler(subset: Subset) -> WeightedRandomSampler:
+    """Create a class-balanced WeightedRandomSampler for a Subset of an AudioDataset."""
+    labels = subset.dataset.labels[subset.indices]
+    class_counts = torch.bincount(labels)
+    class_weights = torch.zeros(len(class_counts), dtype=torch.double)
+    present = class_counts > 0
+    class_weights[present] = 1.0 / class_counts[present].double()
+    sample_weights = class_weights[labels]
+    return WeightedRandomSampler(
+        weights=sample_weights,
+        num_samples=len(subset),
+        replacement=True,
+    )
+
+
 def make_dataloaders(
     dataset_path: str,
     val_fold: str,
@@ -315,13 +330,19 @@ def make_dataloaders(
     train_set, val_set, test_set = split_dataset(dataset=audio_dataset, val_fold=val_fold, test_fold=test_fold, target_len=duration * sampling_rate)
 
     pin_memory = torch.cuda.is_available()
+    train_sampler = (
+        _make_weighted_sampler(train_set)
+        if getattr(train_set.dataset, "task", None) == KWS
+        else None
+    )
     train_loader = DataLoader(
-        train_set, 
-        batch_size=batch_size, 
+        train_set,
+        batch_size=batch_size,
         num_workers=num_workers,
         pin_memory=pin_memory,
-        shuffle=True
-        )
+        sampler=train_sampler,
+        shuffle=(train_sampler is None),
+    )
     val_loader = DataLoader(
         val_set, 
         batch_size=batch_size, 

@@ -2,6 +2,8 @@ import torch
 from torch.utils.data import DataLoader, Subset
 from tqdm.auto import tqdm
 
+from src.config.config import KWS
+from src.data.data import KWS_BACKGROUND_LABEL, KWS_NEGATIVE_LABEL, KWS_POSITIVE_LABEL
 from src.models.model import KWYNModel
 from src.ops.device import device
 
@@ -36,8 +38,41 @@ def eval(model: KWYNModel, val_loader: DataLoader, epoch: int) -> dict:
         for class_id in torch.nonzero(present, as_tuple=False).squeeze(1).tolist()
     }
 
-    return {
+    metrics = {
         "accuracy": accuracy,
         "balanced_accuracy": balanced_accuracy,
         "per_class_accuracy": per_class_accuracy,
     }
+
+    if getattr(base_ds, "task", None) == KWS:
+        pred_pos = all_preds == KWS_POSITIVE_LABEL
+        true_pos = all_labels == KWS_POSITIVE_LABEL
+        tp = (pred_pos & true_pos).sum().item()
+        fp = (pred_pos & ~true_pos).sum().item()
+        fn = (~pred_pos & true_pos).sum().item()
+        tn = (~pred_pos & ~true_pos).sum().item()
+
+        precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
+        far = fp / (fp + tn) if (fp + tn) > 0 else 0.0
+        frr = fn / (fn + tp) if (fn + tp) > 0 else 0.0
+
+        neg_mask = all_labels == KWS_NEGATIVE_LABEL
+        bg_mask = all_labels == KWS_BACKGROUND_LABEL
+        neg_total = neg_mask.sum().item()
+        bg_total = bg_mask.sum().item()
+        far_negative = (pred_pos & neg_mask).sum().item() / neg_total if neg_total > 0 else 0.0
+        far_background = (pred_pos & bg_mask).sum().item() / bg_total if bg_total > 0 else 0.0
+
+        metrics["kws"] = {
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+            "far": far,
+            "frr": frr,
+            "far_negative": far_negative,
+            "far_background": far_background,
+        }
+
+    return metrics

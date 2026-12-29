@@ -86,6 +86,9 @@ class Trainer():
             if len(val_metrics["per_class_accuracy"]) <= 10:
                 for class_name, class_acc in val_metrics["per_class_accuracy"].items():
                     log_dict[f"val/class_acc/{class_name}"] = class_acc
+            if "kws" in val_metrics:
+                for metric_name, metric_value in val_metrics["kws"].items():
+                    log_dict[f"val/{metric_name}"] = metric_value
             try:
                 sparsity_stats = compute_effective_sparsity(model)
             except NotImplementedError:
