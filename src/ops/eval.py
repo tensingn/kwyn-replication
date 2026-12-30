@@ -7,16 +7,44 @@ from src.data.data import KWS_BACKGROUND_LABEL, KWS_NEGATIVE_LABEL, KWS_POSITIVE
 from src.models.model import KWYNModel
 from src.ops.device import device
 
+def _binary_pr_auc(y_true: torch.Tensor, scores: torch.Tensor) -> float:
+    """Compute exact binary PR-AUC (average precision) with tie handling."""
+    if y_true.numel() == 0 or not torch.any(y_true) or torch.all(y_true):
+        return 0.0
+
+    desc_idx = torch.argsort(scores, descending=True)
+    y_sorted = y_true[desc_idx]
+    scores_sorted = scores[desc_idx]
+
+    distinct_mask = torch.ones_like(scores_sorted, dtype=torch.bool)
+    distinct_mask[:-1] = scores_sorted[1:] != scores_sorted[:-1]
+    threshold_idxs = torch.nonzero(distinct_mask, as_tuple=False).squeeze(1)
+
+    tps = torch.cumsum(y_sorted.to(torch.float64), dim=0)[threshold_idxs]
+    fps = (threshold_idxs.to(torch.float64) + 1.0) - tps
+
+    zero = torch.zeros(1, dtype=torch.float64)
+    tps = torch.cat([zero, tps])
+    fps = torch.cat([zero, fps])
+
+    tpr = tps / tps[-1]
+    precision = tps[1:] / (tps[1:] + fps[1:])
+    delta_recall = tpr[1:] - tpr[:-1]
+    return (delta_recall * precision).sum().item()
+
+
 def eval(model: KWYNModel, val_loader: DataLoader, epoch: int) -> dict:
     model.eval()
 
-    all_preds, all_labels = [], []
+    all_preds, all_labels, all_pos_probs = [], [], []
     with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.float16, enabled=(device.type == "cuda")):
         for batch in tqdm(val_loader, desc=f"Validation epoch: {epoch}"):
             x = batch["x"].to(device, non_blocking=True)
             outputs = model(x).detach().cpu()
             all_preds.append(outputs.argmax(dim=1))
             all_labels.append(batch["label"].cpu())
+            if outputs.shape[1] > KWS_POSITIVE_LABEL:
+                all_pos_probs.append(torch.softmax(outputs.float(), dim=1)[:, KWS_POSITIVE_LABEL])
 
     all_preds = torch.cat(all_preds)
     all_labels = torch.cat(all_labels)
@@ -65,6 +93,9 @@ def eval(model: KWYNModel, val_loader: DataLoader, epoch: int) -> dict:
         far_negative = (pred_pos & neg_mask).sum().item() / neg_total if neg_total > 0 else 0.0
         far_background = (pred_pos & bg_mask).sum().item() / bg_total if bg_total > 0 else 0.0
 
+        all_pos_probs = torch.cat(all_pos_probs)
+        pr_auc = _binary_pr_auc(true_pos, all_pos_probs)
+
         metrics["kws"] = {
             "precision": precision,
             "recall": recall,
@@ -73,6 +104,7 @@ def eval(model: KWYNModel, val_loader: DataLoader, epoch: int) -> dict:
             "frr": frr,
             "far_negative": far_negative,
             "far_background": far_background,
+            "pr_auc": pr_auc,
         }
 
     return metrics
