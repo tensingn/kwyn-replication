@@ -289,17 +289,27 @@ def build_audio_dataset(
     )
 
 
-def _make_weighted_sampler(subset: Subset) -> WeightedRandomSampler:
-    """Create a class-balanced WeightedRandomSampler for a Subset of an AudioDataset."""
+def _make_weighted_sampler(subset: Subset, num_samples: Optional[int] = None) -> WeightedRandomSampler:
+    """Create a class-balanced WeightedRandomSampler for a Subset of an AudioDataset.
+
+    Defaults ``num_samples`` to ``num_present_classes * min_class_count`` (i.e. ``3 * min`` for
+    3-class KWS) so each epoch draws ~1x the minority class per class instead of heavily
+    oversampling inside a single epoch.
+    """
     labels = subset.dataset.labels[subset.indices]
     class_counts = torch.bincount(labels)
     class_weights = torch.zeros(len(class_counts), dtype=torch.double)
     present = class_counts > 0
     class_weights[present] = 1.0 / class_counts[present].double()
     sample_weights = class_weights[labels]
+    if num_samples is None:
+        num_present = int(present.sum().item())
+        min_count = int(class_counts[present].min().item())
+        num_samples = num_present * min_count
+    print(f"WeightedRandomSampler: {num_samples} samples/epoch (dataset size: {len(subset)})")
     return WeightedRandomSampler(
         weights=sample_weights,
-        num_samples=len(subset),
+        num_samples=num_samples,
         replacement=True,
     )
 
